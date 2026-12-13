@@ -1,0 +1,355 @@
+================================================================
+  WorkBuddy 便携版 · 设计说明
+================================================================
+
+记录为什么这样做，以及做错会怎样。每一条都对应一次实测或一次事故。
+
+
+一、程序根与 installRoot
+----------------------------------------------------------------
+盘符会漂移。启动器不记盘符，用便携标记上溯：
+
+    set "SELFDIR=%~dp0"
+    for %%D in ("%SELFDIR%." "%SELFDIR%\.." "%SELFDIR%\..\..") do (
+        if not defined ROOT if exist "%%~fD\.workbuddy\.wb-portable.marker"
+            for %%I in ("%%~fD") do set "ROOT=%%~fI"
+    )
+
+启动器可能被放在根目录，也可能在「启动器」子目录，上溯三层覆盖两种情况。
+
+主程序自己的 installRoot 推导（asar 内 resolveWindowsInstallLayout）：
+    basename(dirname(execPath)) === 'versions'
+        ? installRoot = dirname(dirname(execPath))
+        : installRoot = dirname(execPath)
+
+所以程序放进 <根>\程序\versions\<ver>\ 之后，installRoot 自动等于 <根>\程序，
+主程序那 8 处 existsSync(join(installRoot, 名字)) 全部跟着走，不需要改程序。
+
+不能搬走的文件（搬走即行为变化）：
+    Uninstall WorkBuddy.exe      getCurrentInstallLayout() -> 'nsis-user'
+    RepairApp.exe                findHelperBinaryWin32() 首个候选
+    RepairApp.exe.config         与 RepairApp.exe 配套
+    WorkBuddyUpdateService.exe   提权服务，探测顺序 [installRoot\versions, installRoot]
+    WorkBuddyShareTarget.msix    缺任一产物即跳过分享目标自愈
+    WorkBuddy.exe                resolveWindowsLauncherPath()，微信聊天记录中继
+    activation.record            VersionsGC / 回滚状态，按 installRoot 绝对路径读
+
+
+二、编码纪律（最容易踩）
+----------------------------------------------------------------
+cmd 与含中文的 ps1 必须存成 GBK + CRLF。
+
+唯一会出事的组合是「UTF-8 无 BOM + 含中文」：
+PowerShell 5.1 按 GBK 解读，会把多字节序列切坏，表现为吞行、
+语法错误定位到不存在的行号、甚至整段静默跳过。
+
+安全组合：
+    GBK + CRLF                    cmd / ps1（默认选择）
+    UTF-8 有 BOM                  ps1 也可以（PS 5.1 认 BOM）
+    纯 ASCII                      无所谓
+    UTF-8 + LF                    docs\*.txt、*.md、*.py
+
+批次改文件后必须验证：
+    python -c 检查是否存在「UTF-8 可解码 + 无 BOM + 含中文」的文件
+    以及 GBK 文件里是否混入了 LF-only 行
+
+踩过的坑：用 Python 脚本 patch 脚本时，若拼接的新文本用 \n 而原文件是
+CRLF，会得到混合换行。批量归一的做法是先 \r\n -> \n，再 \n -> \r\n。
+
+
+三、启动链路的耗时结构
+----------------------------------------------------------------
+实测环境：笔记本 + U 盘（NTFS），2560x1600 @150%。
+
+存储基准：
+    顺序冷读            24.7 MB/s      （缓存后 2849 MB/s）
+    连续写              3.5 MB/s
+    写小文件            217 ms / 次     （约 11.9 个/秒）
+    同一文件追加写 20 次 4 849 ms       （每次开关文件约 240 ms）
+    同一文件一次写 20 行 6 ms
+    文件改名            约 160 ms
+    读小文件            约 1 ms
+    删除 1 万个小文件    0.5-2 个/秒     （41 分钟只清一半）
+
+原始实现中最贵的一步：
+    copy /b app.asar 175 MB -> %TEMP%
+    实测 34 972 ms，占全部启动耗时约八成。
+
+为什么删掉它没有副作用：
+    主程序启动时本来就要顺序读一遍 app.asar。预先复制一份既提不高
+    页缓存命中率（复制用的是顺序读，主程序用的是随机读+顺序混合），
+    又白等 35 秒。删掉后启动从 45 秒回到 1 秒级。
+
+第二个瓶颈是四次独立 PowerShell 进程：
+    kill-portable    清本盘实例
+    repair-runtime   递归扫 binaries 自愈（4.9 秒）
+    portable-local   目录联接（2.6 秒，内部还套两次 cmd /c dir /al）
+    portable-session cookie 密钥重封装
+    每次 powershell 冷启约 450 ms，四次纯进程开销 1.8 秒。
+
+合并成 boot-prep.ps1 一个进程，并加两道闸门。
+
+闸门 1：机器指纹
+    Root | 盘符 | MachineGuid | node.current | python.current | git.current
+    与上次写入 data\temp\prep.stamp 的值比对。
+    相同则跳过 repair 与 session —— 这两段只在换机/换盘时才需要。
+    另外校验 device-id 与 device-id.machine 同值，不同则强制走 repair。
+
+闸门 2：目录联接
+    两条联接的 target 是否已等于本盘期望值。
+    是则跳过 portable-local。
+
+闸门本身全是廉价操作（合计 < 50 ms）。任何一项抛异常一律按
+「不匹配」处理 —— 闸门失灵时退回全量自愈，绝不因为优化而漏修。
+
+结果：闸门命中约 100-200 ms，未命中时退回全量（1.9 秒），只慢第一次。
+
+第三个优化：日志大小闸门
+    就绪判定原来是每秒 findstr 一遍 main.log（几百 KB）。改成先取文件
+    大小，大小没变就整段跳过 —— 日志是纯追加的，大小没变不可能有新行。
+    这一条把每秒一次整文件读省掉了，判据完全不变，不会漏判。
+
+第四个优化：报告合并写
+    启动报告原来是 20 次 >>file echo，每次开关文件约 240 ms，
+    合计 4.8 秒。改成括号块 + 一次重定向，同样的内容 6 ms。
+
+第五个优化：看守改为 1 秒一轮
+    原来是 ping -n 6（5 秒一轮）。主程序窗口一出来就能判就绪，
+    感知延迟从 5 秒降到 1 秒。ping -n 2 是本机回环，开销可忽略。
+
+保留的等待：
+    失败重启前的 kill 之后仍要等约 6 秒（两次 ping -n 4）。
+    这一步确实需要：旧实例必须完全退出、端口释放，新实例才拿得到监听。
+
+
+四、设备身份
+----------------------------------------------------------------
+问题：官方默认把 <数据根>\device-id 改写成主机 MachineGuid。
+    换机器、或机房还原卡重建 MachineGuid 之后身份轮换一次，
+    服务端当成新设备，表现为「每次都要重新登录」+「历史会话不显示」。
+    日志里对应 DEVICE_ID_RESET reason=copied_from_another_machine。
+
+解决：两个环境变量把身份钉死在本盘
+    WORKBUDDY_DEVICE_ID          官方覆盖开关，优先于 MachineGuid
+    CLIENT_INFO_MACHINE_ID       服务端「设备」认的 machineId
+
+这两条路径必须同值。只改一个会出现「读文件的和读环境变量的打架」。
+
+开源版的关键改动：代码里不出现固定常量。
+    首次运行时由 bin\init-portable.ps1 生成 [guid]::NewGuid()，
+    写入 device-id 与 device-id.machine，之后所有脚本读这个文件。
+
+    为什么不能写死：写死就意味着所有人共用同一个设备 ID，
+    服务端记录会互相覆盖，而且会让「删除重来」无法生效。
+
+读取方（全部走同一个文件，不允许各写一份）：
+    启动器\启动 WorkBuddy.cmd    if exist ... for /f 读 device-id
+    bin\boot-prep.ps1            闸门的 devOk 基准
+    bin\repair-runtime.ps1       兜底纠正（从别的入口启动过应用时）
+    bin\post-reboot-check.ps1    体检期望值
+    bin\verify-layout.py         只校验「是合法 GUID」不等固定值
+    bin\classify-root.py         同上
+
+设备显示名：
+    手机端的设备名 = edge-sync 扩展 getFriendlyDeviceName()，
+    取值顺序 WORKBUDDY_OHOS_DEVICE_NAME -> darwin ComputerName -> os.hostname()。
+    不设就上报主机名，手机上看是几台同名机器，分不清谁是谁。
+    从 .workbuddy\portable.conf 读 device_name，默认「WorkBuddy 便携版」。
+
+试过但无效的方案：
+    NODE_OPTIONS=--require 覆盖 os.hostname()。
+    这版 Electron 会过滤 --require，打包应用 fork 子进程时还会把
+    NODE_OPTIONS 置空。已弃用。
+
+
+五、版本选择与官方升级
+----------------------------------------------------------------
+升级链路（asar 内 update-service.win32.js）：
+    enabled 写死 true，每小时检查一次
+    HTTP 204 = 已是最新，200 才下载
+    下载完成后：
+        isVersionedInstallation() 为真 -> extractOnly()
+            解压到 versions\<新版本>，再 activateStagedPointer() 切指针
+            日志原文 "background pre-stage done (service, no UAC)"
+        否则 -> 跑 NSIS 安装器（装到 C 盘，需要 UAC）
+
+便携版的 程序\ 就是版本化布局，所以天然走 extractOnly 这条路：
+    升级不写 C 盘、不需要管理员、中途断掉不损坏现有版本。
+    代价是每版 1253 MB / 7475 个文件，升级要 10-20 分钟。
+
+选版本的两条依据，顺序不能反：
+
+    ① 程序\activation.record 第 4 行
+       格式（6 行）：
+           WB-ACTIVATION-1
+           1
+           healthy
+           5.12.3
+           -
+           0
+       这是主程序自己维护的「当前健康版本」。升级成功后它改写成新版本，
+       回滚时改回旧版本。跟着它不会选错，也不会在用户手动降级后
+       又自作聪明跑回新版。
+
+       读法必须是：
+           for /f "usebackq skip=3 delims=" %%V in ("%RECORD%") do ...
+       usebackq 不能省 —— 省了会按字符串解析路径而不是读文件内容。
+
+    ② 记录缺失/无效时，枚举 versions\* 按「主.次.修订」数值取最大
+       绝不能用 dir /o-n：那是字符串降序，字符 '1' < '9'，
+       所以 10.0.0 会排在 9.9.9 后面 —— 到 10.x 就静默跑回旧版。
+       这个问题用 10.0.0 / 9.9.9 两个目录实测复现过。
+
+    ③ 没有 WorkBuddy-app.exe 的目录一律跳过（解压中断的残留）
+
+坏版本拉黑：
+    .blocked-version-<版本> 标记
+    blocked-update-versions.json 计数，count >= 3 永久拉黑
+
+回滚：
+    改 activation.record 第 4 行为旧版本目录名。下次启动即生效。
+
+
+六、目录联接与 cookie 密钥
+----------------------------------------------------------------
+登录态的真实位置（实测确认）：
+    %LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\workbuddy-desktop.info
+外套 { $wbEncrypted: 1, envelope: ... }，密钥来自 <根>\.workbuddy\keyblob
+的 static-v1 槽，编译进构建产物，与机器无关、可跨机通用。
+
+它唯一的毛病是位置在 C 盘：机房还原卡每次开机回滚就抹掉，导致每次重登。
+
+解法：把 %LOCALAPPDATA%\CodeBuddyExtension 做成目录联接，
+指向 <根>\localdata\CodeBuddyExtension。U 盘那份是权威，本地副本永不覆盖它。
+
+需要注意的反例：
+    还原卡有时会把该路径重建为真实目录（不是联接）。这时写进去的
+    登录态又回到 C 盘。boot-prep 的闸门 2 每次启动比对 target，
+    发现不是联接就重建 —— 所以这个场景会自愈，不需要人工处理。
+
+cookie 密钥（不是登录态，但一起处理）：
+    Chromium 的 cookie 主密钥在 Local State 的 os_crypt.encrypted_key，
+    格式 "DPAPI" + Blob(32 字节 AES 密钥)，绑定本机 DPAPI 主密钥。
+    portable-session.ps1 把这 32 字节明文固化在盘上，启动前用当前机器
+    DPAPI 重新封装写回。
+
+    必须在应用启动前执行 —— 应用运行时会锁定 Local State。
+    机器指纹未变时跳过，不每次重读那两个文件（各读一遍要几百毫秒）。
+
+曾经错误的方向（保留记录，避免重走）：
+    最初假设登录态由 Electron safeStorage/DPAPI 封装，
+    因此写了 portable-dpapi.ps1 去补 %APPDATA%\Microsoft\Protect。
+    该假设已被证伪：登录态在 auth 文件里，与 DPAPI 无关。
+    脚本保留以便回退，但启动器不再调用（避免污染 Protect 目录、拖慢启动）。
+
+
+七、启动卡（图形窗口）
+----------------------------------------------------------------
+自绘无边框窗体，逻辑坐标 600x360，圆角 Region，GDI+ 绘制。
+
+坑 1：150% DPI
+    powershell.exe 不是 dpiAware 进程。系统会把整幅位图按 1.5 倍拉伸
+    到 900x540 —— 字发虚，且因为是位图拉伸，窗口一动就抖。
+    另外 WinForms 默认 AutoScaleMode=Font，会按字体比例把窗体再放大一遍，
+    与离屏位图的 600x360 尺度不一致，每帧都在两套坐标之间校正。
+
+    解法：
+        bin\wbui.dll（3 KB，只有 SetProcessDPIAware），首次
+        Add-Type -OutputAssembly 编译缓存，之后 LoadFrom 约 10 ms；
+        整段包在 try 里，编译失败就退化为原来的模糊版本，不影响功能。
+        $form.AutoScaleMode = None
+        绘制时 Graphics.ScaleTransform(1.5,1.5)，矢量放大，不是位图拉伸。
+
+坑 2：每帧全幅重绘
+    原实现每帧重建整幅：渐变 + PathGradientBrush 柔光 + 抗锯齿圆角路径，
+    单帧 23.8 ms。定时器 33 ms，于是帧率在 3-20 fps 之间乱跳。
+
+    解法：分层
+        Draw-Base  静态层（底色、渐变、柔光、圆角），位图缓存，
+                   只在 State 变化时重画
+        Draw-Fore  每帧只画进度条与文字
+        每帧只剩一次 DrawImageUnscaled 位图拷贝，单帧 17.3 ms。
+        定时器 33 -> 50 ms（20 fps 稳定胜过 30 fps 抖动）。
+
+坑 3：闪烁
+    Opacity < 1 会让窗口变成 layered window。窗体又设了圆角 Region，
+    两者在 DWM 里每帧重新合成一次 —— 表现为窗口一出现就闪几下、
+    关的时候再闪几下。
+    解法：完全不碰 Opacity，窗口一次成型。
+
+坑 4：无缓冲
+    少了 SetStyle(AllPaintingInWmPaint | OptimizedDoubleBuffer)，每次
+    Invalidate 会先 WM_ERASEBKGND 用 BackColor 刷一遍全窗再画，
+    慢机上两帧之间能看见底色。
+    WinForms 的 DoubleBuffered 是 protected，PowerShell 只能用反射调用
+    Control.SetStyle(Instance,NonPublic)。
+
+坑 5：僵尸窗口
+    真实事故：一个启动卡进程从 07:36 存活到 08:07，累计 CPU 时间
+    357.5 秒（约 20% 单核持续占用），无任何子进程。屏幕上的卡片
+    每 33 ms 全幅重绘一次，表现为「窗口频繁闪烁」。
+
+    根因：Start-Boot 里 Register-ObjectEvent 与 BeginOutputReadLine
+    写在 try 之外。那一步抛异常后，cmd 已经跑起来了（启动日志照写
+    result=就绪），但 [UI] 输出事件没挂上 -> 界面永远收不到 done
+    -> finished 一直 false -> 卡片永久显示。
+
+    四道闸：
+        整段 Start-Boot 包进 try，失败即 fail 态 + 15 秒自关
+        隐藏/跳过模式下，cmd 进程一退出就收尾（不再只看 finished）
+        12 分钟硬时限，超时只 Hide() 不退出进程
+            （cmd 管道必须有人读，断了下次 echo 会中断）
+        异常统一落 logs\启动器界面.txt
+
+
+八、日志与回收
+----------------------------------------------------------------
+logs\ 下按日期分目录，只留最近 3 个日期目录。
+
+深度清理（:prune）放在应用就绪之后执行，所以永远不占启动时间。
+    用 forfiles 先探（约 40 ms），有东西可清才调 python 从 U 盘启动（约 0.7 秒）。
+    每天最多跑一次（data\temp\prune.stamp，按 mtime 差判断，不按日历天）。
+    上限刻意放到 64 MB：截断一个 40 MB 的文件在 U 盘上要一两分钟
+    （NTFS 要回收空间），宁可由「只留 3 天」按日期兜底。
+
+删除策略：
+    大目录不要硬等 rd /s /q。实测 1 万个文件 41 分钟只清一半。
+    正确做法是 os.rename 进 data\_trash（一次改名 160 ms），
+    再由用户双击 tools\清理残留.cmd 慢慢清。
+    Windows 长路径删除要 ctypes + \\?\ 前缀。
+
+
+九、校验口径
+----------------------------------------------------------------
+bin\verify-layout.py      26 项
+tools\U盘自检.cmd        20 项
+
+关键项：
+    · 启动器 --print 的 位置 / 程序 / 数据 / CONFIG 与预期一致
+    · DEVICE_ID 是合法 GUID，且 device-id 与 device-id.machine 同值
+    · .wb-portable.marker 内容 = 当前根（ROOT 未被误判）
+    · 快捷方式：IDList 存在、目标 = 启动器\启动 WorkBuddy.cmd、
+      图标 = 启动器\*.ico
+    · 两个目录联接 target 指向本盘
+    · 三个运行时 current 指针有效
+    · activation.record 存在且第 4 行有对应版本目录
+    · boot-prep / version-info / prune-logs 等脚本在位
+
+改完脚本跑一次 verify-layout.py，26 项全 OK 再提交。
+
+
+十、已知坑清单
+----------------------------------------------------------------
+for /f 读文件必须 usebackq，否则当字符串而不是文件内容。
+cmd 括号块里 call 带 goto 的子过程会丢块上下文，子过程一律扁平 goto。
+boot-prep 用 & 同进程调用子脚本，子脚本必须 return，不能 exit
+    —— exit 会终止整个 runspace，吞掉后续步骤。
+Git Bash 的 >nul 会造出一个删不掉的 nul 文件（0 字节保留设备名），
+    脚本里用 >nul 2>nul 时注意这一点；已产生的只能重启后删。
+lnk 的 IconLocation 只能写纯路径，写 ",0" 会变成白纸图标；
+    图标序号在 Header.IconIndex（偏移 0x38）。
+别用 Split-Path -Leaf $Root 取根目录名（尾部分隔符会得到空串）。
+JSON 改路径走 loads -> 改对象 -> dumps，不要文本替换。
+装依赖卡住多半是 U 盘写慢导致前端 26 秒 cancel；
+    npmrc 加 prefer-offline / fetch-retries=5 / fetch-timeout=600000，
+    不要写死 registry。

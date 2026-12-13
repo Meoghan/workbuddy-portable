@@ -1,0 +1,51 @@
+连接器 CLI 依赖说明
+================================================================
+
+一、症状
+  打开后（或点「腾讯会议」）界面一直显示「正在安装连接器依赖…」，
+  等很久也不结束，下次打开又重来。
+
+二、根因（2026-12-10 定位，有日志铁证）
+  1) 连接器 CLI 的依赖不是随包分发的，是首次使用时现装：
+       npm install -g @tencentcloud/tmeet
+     安装在 U 盘上：%ROOT%\.workbuddy\binaries\node\cli-connector-packages
+  2) 实测耗时（同一台机器、同一个 U 盘）：
+       首次：network 下载 tarball 181 秒 → 总计约 3 分钟
+       再装：即使 --prefer-offline 命中本地缓存，仍要 146.8 秒
+     瓶颈不是网速，是 U 盘的随机写（要落地 50MB / 一万多个小文件）。
+  3) 界面那边等不到这么久：日志里 plugin/install 在 26 秒就被 cancelled。
+     → 每次判「没装上」→ 下次再装 → 永远「安不好」。
+
+三、已做的修复
+  1) 依赖本身已装完并验证：
+       cli-connector-packages\tmeet.cmd --version → tmeet version v1.1.4
+       起停耗时 0.17 秒，版本 1.1.4 满足插件要求（>=1.1.4）
+  2) 新增 npm 配置 cli-connector-packages\etc\npmrc：
+       prefer-offline / fetch-retries=5 / fetch-timeout=600000 / 不弹审计和赞助
+     作用：以后任何 CLI 依赖安装优先用本地缓存，网络抖动不再让安装失败。
+  3) npm 缓存已含 tmeet 的 20MB tarball（cli-connector-cache\_cacache）：
+       重装时不需要再联网下载。
+  4) 启动自检报告 logs\启动自检.txt 增加一行「连接器 CLI：就绪 / 缺失」。
+  5) 新增体检脚本 tools\检查连接器依赖.cmd（1 秒内出结果）。
+  6) 启动器 WORKBUDDY_CONFIG_DIR 固定指向本盘 .workbuddy，
+     所以依赖只会装在本盘这一处，不会和 C 盘那份打架。
+
+四、怎么验证
+  1) 双击 tools\检查连接器依赖.cmd，四项都是 [OK] 就正常。
+  2) 完全退出 WorkBuddy 再打开，看 logs\启动自检.txt 里
+     「连接器 CLI：就绪（tmeet）」。
+
+五、万一又缺了（例如手动清过目录）
+  重装约 2-3 分钟，必须等完，中途关窗口就会白装：
+    %ROOT%\.workbuddy\binaries\node\versions\22.23.4-6\node.exe ^
+      %ROOT%\.workbuddy\binaries\node\versions\22.23.4-6\node_modules\npm\bin\npm-cli.js ^
+      install -g @tencentcloud/tmeet ^
+      --prefix %ROOT%\.workbuddy\binaries\node\cli-connector-packages
+  装完再跑一次 tools\检查连接器依赖.cmd 确认。
+
+六、已知物理限制
+  U 盘小文件写入只有每秒几个到几十个，任何 CLI 依赖（tmeet、wecom-cli 等）
+  首次安装都慢。这不是故障，是介质特性。
+  同理：connectors-marketplace-sources\legacy（122MB / 10607 个文件）
+  只是旧版源的 sha256 快照，可以删。但删除本身在 U 盘上很慢，
+  请在完全退出 WorkBuddy 后、有空的时候手工删。

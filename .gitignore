@@ -1,0 +1,51 @@
+# ============================================================
+#  WorkBuddy 便携版 —— 仓库只收「壳」，运行时数据一律排除
+# ============================================================
+
+# ---- 程序本体：1.4 GB，著作权属官方，绝不入库 ----
+/程序/*
+!/程序/.gitkeep
+
+# ---- 便携配置与会话：每块盘自己生成，随人而异 ----
+/.workbuddy/*
+!/.workbuddy/.gitkeep
+# 配置模板（不含任何真实值，可入库给他人参考）
+!/.workbuddy/portable.conf.example
+
+# ---- Chromium 用户数据 / 登录态 ----
+/AppData/*
+!/AppData/.gitkeep
+/localdata/*
+!/localdata/.gitkeep
+
+# ---- 运行时临时与备份 ----
+/data/*
+!/data/.gitkeep
+!/data/temp/.gitkeep
+!/data/backup/.gitkeep
+/logs/*
+!/logs/.gitkeep
+/workspace/*
+!/workspace/.gitkeep
+
+# ---- 快捷方式含绝对路径（含盘符），现场生成 ----
+/WorkBuddy.lnk
+/启动器/WorkBuddy.lnk
+/*.lnk
+!/.gitkeep
+
+# ---- 运行副产物 ----
+*.log
+*.pyc
+__pycache__/
+*.tmp
+*.bak
+*.bak-*
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---- 个人配置 / 密钥 ----
+*.secret
+*.key
+!bin/wbui.dll

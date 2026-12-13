@@ -1,0 +1,16 @@
+# WorkBuddy 便携版配置模板
+#
+# 把本文件复制为 .workbuddy\portable.conf 后修改生效。
+# portable.conf 本身不入库（每块盘独立），只有本模板入库。
+#
+# 【编码要求】必须存成 ANSI（GBK）—— 启动器用 cmd 的 for /f 读它，
+# 存成 UTF-8 会让中文设备名变乱码。
+#
+# device_name  设备显示名。手机端「我的设备」列表里看到的就是它。
+#              多块盘建议各改一个名字。取消下一行注释即启用。
+#              不写则使用启动器内置默认名「WorkBuddy 便携版」。
+# device_name=我的便携盘
+#
+# host_lock    1=把设备身份钉死在本盘（推荐）
+#              0=跟随主机 MachineGuid（换机即视为新设备）
+host_lock=1
