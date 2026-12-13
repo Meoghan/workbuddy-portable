@@ -88,7 +88,7 @@ rem + IShellLinkW 不受该策略影响，且生成的是带完整 IDList 的原生 lnk
 rem （双击一定能被 Explorer 解析）。
 set "PY="
 if exist "%ROOT%\.workbuddy\binaries\python\versions\current" for /f "usebackq delims=" %%V in ("%ROOT%\.workbuddy\binaries\python\versions\current") do if exist "%ROOT%\.workbuddy\binaries\python\versions\%%V\python.exe" set "PY=%ROOT%\.workbuddy\binaries\python\versions\%%V\python.exe"
-if not defined PY for /f "delims=" %%N in ('dir /b /ad /o-n "%ROOT%\.workbuddy\binaries\python\versions" 2^>nul') do if not defined PY if exist "%ROOT%\.workbuddy\binaries\python\versions\%%N\python.exe" set "PY=%ROOT%\.workbuddy\binaries\python\versions\%%N\python.exe"
+if not defined PY for /f "delims=" %%N in ('dir /b /ad /o-d "%ROOT%\.workbuddy\binaries\python\versions" 2^>nul') do if not defined PY if exist "%ROOT%\.workbuddy\binaries\python\versions\%%N\python.exe" set "PY=%ROOT%\.workbuddy\binaries\python\versions\%%N\python.exe"
 rem 兜底：系统 PATH 里的 python
 if not defined PY for %%P in (python.exe) do if exist "%%~$PATH:P" set "PY=%%~$PATH:P"
 

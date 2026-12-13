@@ -18,11 +18,11 @@ set /a BAD=0
 rem 程序根自适应：优先 程序\versions（新布局），回退 根\versions（旧布局）
 set "PROG=%ROOT%"
 set "APPDIR="
-for /f "delims=" %%D in ('dir /b /ad /o-n "%ROOT%\程序\versions" 2^>nul') do (
+for /f "delims=" %%D in ('dir /b /ad /o-d "%ROOT%\程序\versions" 2^>nul') do (
     if not defined APPDIR if exist "%ROOT%\程序\versions\%%D\WorkBuddy-app.exe" set "APPDIR=%ROOT%\程序\versions\%%D"
 )
 if defined APPDIR set "PROG=%ROOT%\程序"
-if not defined APPDIR for /f "delims=" %%D in ('dir /b /ad /o-n "%ROOT%\versions" 2^>nul') do (
+if not defined APPDIR for /f "delims=" %%D in ('dir /b /ad /o-d "%ROOT%\versions" 2^>nul') do (
     if not defined APPDIR if exist "%ROOT%\versions\%%D\WorkBuddy-app.exe" set "APPDIR=%ROOT%\versions\%%D"
 )
 
@@ -74,13 +74,13 @@ goto :summary
 set "NODE="
 set "PY="
 set "GIT="
-for /f "delims=" %%N in ('dir /b /ad /o-n "%DATA%\binaries\node\versions" 2^>nul') do (
+for /f "delims=" %%N in ('dir /b /ad /o-d "%DATA%\binaries\node\versions" 2^>nul') do (
     if not defined NODE if exist "%DATA%\binaries\node\versions\%%N\node.exe" set "NODE=%DATA%\binaries\node\versions\%%N\node.exe"
 )
-for /f "delims=" %%P in ('dir /b /ad /o-n "%DATA%\binaries\python\versions" 2^>nul') do (
+for /f "delims=" %%P in ('dir /b /ad /o-d "%DATA%\binaries\python\versions" 2^>nul') do (
     if not defined PY if exist "%DATA%\binaries\python\versions\%%P\python.exe" set "PY=%DATA%\binaries\python\versions\%%P\python.exe"
 )
-for /f "delims=" %%G in ('dir /b /ad /o-n "%DATA%\binaries\PortableGit\versions" 2^>nul') do (
+for /f "delims=" %%G in ('dir /b /ad /o-d "%DATA%\binaries\PortableGit\versions" 2^>nul') do (
     if not defined GIT if exist "%DATA%\binaries\PortableGit\versions\%%G\cmd\git.exe" set "GIT=%DATA%\binaries\PortableGit\versions\%%G\cmd\git.exe"
 )
 call :probe "%NODE%" "-e 0" node

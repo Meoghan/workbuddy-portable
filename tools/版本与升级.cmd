@@ -10,7 +10,7 @@ set "BINDIR=%ROOT%\bin"
 if not exist "%BINDIR%" for %%I in ("%ROOT%\..\bin") do set "BINDIR=%%~fI"
 
 set "PY="
-for %%D in ("%ROOT%\.workbuddy\binaries\python\versions") do if exist "%%~fD" for /f "delims=" %%V in ('dir /b /ad /o-n "%%~fD" 2^>nul') do if not defined PY if exist "%%~fD\%%V\python.exe" set "PY=%%~fD\%%V\python.exe"
+for %%D in ("%ROOT%\.workbuddy\binaries\python\versions") do if exist "%%~fD" for /f "delims=" %%V in ('dir /b /ad /o-d "%%~fD" 2^>nul') do if not defined PY if exist "%%~fD\%%V\python.exe" set "PY=%%~fD\%%V\python.exe"
 
 if not defined PY (
     echo.

@@ -134,8 +134,13 @@ set "WB_DEVID="
 if not exist "%DATA%\device-id" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%BINDIR%\init-portable.ps1" -Root "%ROOT%" -Identity -Quiet >nul 2>nul
 if exist "%DATA%\device-id" for /f "usebackq delims=" %%V in ("%DATA%\device-id") do set "WB_DEVID=%%V"
 rem 只有拿到合法身份才覆盖；拿不到就让应用用自己的 MachineGuid（能跑，只是不跨机稳定）
-if defined WB_DEVID set "WORKBUDDY_DEVICE_ID=%WB_DEVID%"
-if defined WB_DEVID set "CLIENT_INFO_MACHINE_ID=%WB_DEVID%"
+rem ---------- host_lock：0 = 不钉死身份，跟随主机 MachineGuid ----------
+rem 默认 1（钉在盘上）。设 0 时不注入这两个变量，应用自行取主机 MachineGuid，
+rem 效果为「换机即视为新设备」—— 留给「这块盘只在一台机器上用」的少数场景。
+set "HOSTLOCK=1"
+if exist "%DATA%\portable.conf" for /f "usebackq tokens=1,* delims==" %%A in ("%DATA%\portable.conf") do if /i "%%A"=="host_lock" if not "%%B"=="" set "HOSTLOCK=%%B"
+if defined WB_DEVID if not "%HOSTLOCK%"=="0" set "WORKBUDDY_DEVICE_ID=%WB_DEVID%"
+if defined WB_DEVID if not "%HOSTLOCK%"=="0" set "CLIENT_INFO_MACHINE_ID=%WB_DEVID%"
 rem ---------- 设备显示名：手机端设备列表里看到的名字 ----------
 rem 不设就上报主机名，手机上分不清哪台是本盘。默认值通用，用户可在
 rem .workbuddy\portable.conf 里改 device_name（多块盘建议各改一个）。
@@ -144,7 +149,17 @@ if exist "%DATA%\portable.conf" for /f "usebackq tokens=1,* delims==" %%A in ("%
 set "WORKBUDDY_OHOS_DEVICE_NAME=%WB_DEVICE_NAME%"
 
 set "ELECTRON_RUN_AS_NODE="
+rem ---------- TEMP：默认指本盘，可切本机临时目录 ----------
+rem 指本盘换来「零 C 盘残留」；代价是所有子进程的临时文件都落在 3.5 MB/s 的慢盘上，
+rem npm 解包连接器依赖时尤其明显（正是前端 26 秒 cancel 的放大器）。
+rem 想让装依赖快一点，在 portable.conf 里加一行：temp_scope=local
+set "TEMPSCOPE=portable"
+if exist "%DATA%\portable.conf" for /f "usebackq tokens=1,* delims==" %%A in ("%DATA%\portable.conf") do if /i "%%A"=="temp_scope" if not "%%B"=="" set "TEMPSCOPE=%%B"
 set "TEMP=%ROOT%\data\temp"
+if /i "%TEMPSCOPE%"=="local" if defined LOCALAPPDATA (
+    if not exist "%LOCALAPPDATA%\Temp\wb-portable" md "%LOCALAPPDATA%\Temp\wb-portable" >nul 2>nul
+    set "TEMP=%LOCALAPPDATA%\Temp\wb-portable"
+)
 set "TMP=%TEMP%"
 set "MODE=env"
 
@@ -274,13 +289,13 @@ if exist "%DATA%\binaries\node\versions\current" for /f "usebackq delims=" %%V i
 if exist "%DATA%\binaries\python\versions\current" for /f "usebackq delims=" %%V in ("%DATA%\binaries\python\versions\current") do if exist "%DATA%\binaries\python\versions\%%V\python.exe" set "PY=%DATA%\binaries\python\versions\%%V\python.exe"
 if exist "%DATA%\binaries\PortableGit\versions\current" for /f "usebackq delims=" %%V in ("%DATA%\binaries\PortableGit\versions\current") do if exist "%DATA%\binaries\PortableGit\versions\%%V\cmd\git.exe" set "GIT=%DATA%\binaries\PortableGit\versions\%%V\cmd\git.exe"
 rem 指针缺失或内容失效时回退成目录枚举（换机首次、被手工删过的情况）
-if not defined NODE for /f "delims=" %%N in ('dir /b /ad /o-n "%DATA%\binaries\node\versions" 2^>nul') do (
+if not defined NODE for /f "delims=" %%N in ('dir /b /ad /o-d "%DATA%\binaries\node\versions" 2^>nul') do (
     if not defined NODE if exist "%DATA%\binaries\node\versions\%%N\node.exe" set "NODE=%DATA%\binaries\node\versions\%%N\node.exe"
 )
-if not defined PY for /f "delims=" %%P in ('dir /b /ad /o-n "%DATA%\binaries\python\versions" 2^>nul') do (
+if not defined PY for /f "delims=" %%P in ('dir /b /ad /o-d "%DATA%\binaries\python\versions" 2^>nul') do (
     if not defined PY if exist "%DATA%\binaries\python\versions\%%P\python.exe" set "PY=%DATA%\binaries\python\versions\%%P\python.exe"
 )
-if not defined GIT for /f "delims=" %%G in ('dir /b /ad /o-n "%DATA%\binaries\PortableGit\versions" 2^>nul') do (
+if not defined GIT for /f "delims=" %%G in ('dir /b /ad /o-d "%DATA%\binaries\PortableGit\versions" 2^>nul') do (
     if not defined GIT if exist "%DATA%\binaries\PortableGit\versions\%%G\cmd\git.exe" set "GIT=%DATA%\binaries\PortableGit\versions\%%G\cmd\git.exe"
 )
 rem 每个只跑一次（以前 node 跑了两次，纯重复）
@@ -329,6 +344,7 @@ rem   powershell -File bin\portable-session.ps1 -Check
 rem ---------- 6. 启动 + 看守 + 冷启动失败自动重启 ----------
 set "ATTEMPT=0"
 set "VERDICT=未完成"
+set "READYNOTE="
 
 :launch
 if defined WB_UI if "%ATTEMPT%"=="0" echo [UI] stage;3;拉起主程序
@@ -448,12 +464,23 @@ if %TICKS% GEQ 600 (
         goto :done
     )
 )
+
+rem ---------- 就绪旁证：等够 90 秒仍没等到日志那句话时启用 ----------
+rem renderer-mounted -> ready 是逆向出来的字符串，官方改一个字就永远判不出来。
+rem Electron 就绪后同名进程会从 1 个涨到 >=2（renderer / gpu 同镜像名），
+rem 这是通用特征，比字符串抗改。只在 90 秒后启用，避免抢跑误判就绪。
+set "READYVIA="
+if %TICKS% GEQ 90 call :proccheck
+if defined READYVIA set "VERDICT=就绪"
+if defined READYVIA set "READYNOTE=（日志判据未命中，按进程数旁证判就绪）"
+if defined READYVIA goto :done
+
 goto :watch
 
 :done
 if defined WB_UI echo [UI] done;%VERDICT%;%ATTEMPT%;%TICKS%
 echo.
-echo   结果：%VERDICT%（第 %ATTEMPT% 次尝试，已等 %TICKS% 秒）
+echo   结果：%VERDICT%（第 %ATTEMPT% 次尝试，已等 %TICKS% 秒）%READYNOTE%
 >>"%LOG%" echo [%DATE% %TIME%] result=%VERDICT% attempt=%ATTEMPT% waited=%TICKS%s
 
 rem 报告整段一次写完：U 盘上每次 >>file echo 都是一次开关文件（约 240ms），
@@ -470,6 +497,7 @@ echo 数据：%DATA%
 echo 模式：%MODE%（配置根固定在 U 盘）
 echo 代理：%PROXYNOTE%
 echo 结果：%VERDICT%
+if defined READYNOTE echo 说明：%READYNOTE%
 echo 尝试次数：%ATTEMPT%
 echo ------------------------------------------------------------
 echo 运行时：
@@ -554,7 +582,7 @@ for %%F in ("WorkBuddy.exe" "Uninstall WorkBuddy.exe" "WorkBuddyUpdateService.ex
 )
 if exist "%ROOT%\share-target" if not exist "%ROOT%\程序\share-target" move "%ROOT%\share-target" "%ROOT%\程序\share-target" >nul 2>nul
 set "OKAPP="
-for /f "delims=" %%D in ('dir /b /ad /o-n "%ROOT%\程序\versions" 2^>nul') do (
+for /f "delims=" %%D in ('dir /b /ad /o-d "%ROOT%\程序\versions" 2^>nul') do (
     if not defined OKAPP if exist "%ROOT%\程序\versions\%%D\WorkBuddy-app.exe" set "OKAPP=1"
 )
 if not defined OKAPP goto :relocate_fail
@@ -589,6 +617,16 @@ echo   [处理] 确认目录为 \WorkBuddy\程序\versions\<版本>\ 且其中含 WorkBuddy-app
 >>"%LOG%" echo [%DATE% %TIME%] ERROR 缺少 versions 下的 WorkBuddy-app.exe（PROG=%PROG%）
 pause
 exit /b 1
+
+:proccheck
+rem 每 30 秒最多查一次进程数；<2 视为未就绪。不看端口：主机版 WorkBuddy 也占 18488-18490，会误判。
+set /a RCHK=!TICKS! %% 30
+if not !RCHK!==0 goto :eof
+set "PROCN="
+for /f %%C in ('tasklist /fi "IMAGENAME eq WorkBuddy-app.exe" 2^>nul ^| find /c /i "WorkBuddy-app.exe"') do set "PROCN=%%C"
+if not defined PROCN goto :eof
+if !PROCN! GEQ 2 set "READYVIA=proc"
+goto :eof
 
 :maxver
 rem %1 = 候选版本目录名。仅当 APPDIR 还没确定时，用来挑「主.次.修订」最大的一个。

@@ -18,7 +18,7 @@ if not exist "%BINDIR%\prune-logs.py" if exist "%ROOT%\..\bin\prune-logs.py" for
 rem ---------- 便携 python：优先读 current 指针，失效才枚举 ----------
 set "PY="
 if exist "%DATA%\binaries\python\versions\current" for /f "usebackq delims=" %%V in ("%DATA%\binaries\python\versions\current") do if exist "%DATA%\binaries\python\versions\%%V\python.exe" set "PY=%DATA%\binaries\python\versions\%%V\python.exe"
-if not defined PY for /f "delims=" %%P in ('dir /b /ad /o-n "%DATA%\binaries\python\versions" 2^>nul') do (
+if not defined PY for /f "delims=" %%P in ('dir /b /ad /o-d "%DATA%\binaries\python\versions" 2^>nul') do (
     if not defined PY if exist "%DATA%\binaries\python\versions\%%P\python.exe" set "PY=%DATA%\binaries\python\versions\%%P\python.exe"
 )
 

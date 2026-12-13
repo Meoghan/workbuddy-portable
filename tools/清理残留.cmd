@@ -52,9 +52,16 @@ goto :end
 
 :kill
 echo   正在删除 %~1 ...
+rem 先判联接：icacls /T 与 rd /s 都会顺着联接动到目标盘里的真实数据
+fsutil reparsepoint query "%~1" >nul 2>nul
+if not errorlevel 1 goto :kill_link
 icacls "%~1" /reset /T /C /Q >nul 2>nul
 takeown /f "%~1" /r /d y >nul 2>nul
 rd /s /q "%~1" >nul 2>nul
+exit /b 0
+
+:kill_link
+rd "%~1" >nul 2>nul
 exit /b 0
 
 :elevate

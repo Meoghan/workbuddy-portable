@@ -72,12 +72,46 @@ def notice(msg):
         print('  [WARN] ' + msg)
 
 
-def find_app(versions_dir):
-    """在 versions 下按名称倒序找第一个含 WorkBuddy-app.exe 的子目录。"""
+def _verkey(name):
+    """把 '5.13.1' / '22.23.4-6' 之类拆成整数列表，用于数值比较。
+
+    为什么必须这么做：字符串降序会把 '9.9.9' 排在 '10.0.0' 前面（'1' < '9'），
+    于是校验器算出的版本与启动器不同，报一个假 FAIL。启动器侧早已按数值比较，
+    校验器侧必须同口径 —— 两边答案不一致，校验本身就失去意义。
+    """
+    return [int(x) if x.isdigit() else -1 for x in re.split(r'[._\-]', name)]
+
+
+def find_app(versions_dir, record=None):
+    """选出「当前版本」目录，口径与 启动器\\启动 WorkBuddy.cmd 完全一致：
+
+      1. activation.record 第 4 行 = 主程序自己维护的当前健康版本（升级/回滚都改它）
+      2. 该文件缺失或无效时，枚举 versions\\* 按「主.次.修订」数值取最大
+      3. 没有 WorkBuddy-app.exe 的目录一律跳过（解压中断的残留）
+
+    绝不能只用 os.listdir 排序：字符串降序在 10.x 会选回旧版，校验器就会
+    和启动器得出不同结论，白白报错。
+    """
     if not os.path.isdir(versions_dir):
         return None
+
+    # 1) activation.record 第 4 行
+    if record and os.path.isfile(record):
+        try:
+            with open(record, 'r', encoding='utf-8', errors='replace') as fh:
+                lines = fh.read().splitlines()
+            if len(lines) >= 4:
+                v = lines[3].strip()
+                cand = os.path.join(versions_dir, v) if v else None
+                if cand and os.path.isdir(cand) and \
+                        os.path.isfile(os.path.join(cand, 'WorkBuddy-app.exe')):
+                    return cand
+        except OSError:
+            pass
+
+    # 2) 数值兜底
     try:
-        names = sorted(os.listdir(versions_dir), reverse=True)
+        names = sorted(os.listdir(versions_dir), key=_verkey, reverse=True)
     except OSError:
         return None
     for n in names:
@@ -122,8 +156,11 @@ def main():
         print('  ' + '-' * 56)
 
     # ---------- 1. 判定布局 ----------
-    app_new = find_app(os.path.join(ROOT, '程序', 'versions'))
-    app_old = find_app(os.path.join(ROOT, 'versions'))
+    # record 的候选位置与启动器一致：先 程序\activation.record，再 根\activation.record
+    _new_rec = os.path.join(ROOT, '程序', 'activation.record')
+    _old_rec = os.path.join(ROOT, 'activation.record')
+    app_new = find_app(os.path.join(ROOT, '程序', 'versions'), _new_rec)
+    app_old = find_app(os.path.join(ROOT, 'versions'), _old_rec)
 
     if app_new:
         layout = 'new'

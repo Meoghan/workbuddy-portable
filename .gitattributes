@@ -9,6 +9,9 @@
 *.md   text eol=lf
 *.py   text eol=lf
 *.conf text eol=crlf
+# portable.conf.example 是 GBK + CRLF 的配置模板，复制为 portable.conf 后由 cmd 的 for /f 读。
+# 漏掉这一行它会落进上面的 * text=auto eol=lf，clone 下来变 LF，与文件里“必须 ANSI”的说明自相矛盾。
+*.example text eol=crlf
 
 *.ico  binary
 *.png  binary

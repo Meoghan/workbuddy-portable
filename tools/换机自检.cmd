@@ -5,7 +5,7 @@ title WorkBuddy »»»ú×Ô¼ì
 for %%I in ("%~dp0..") do set "ROOT=%%~fI"
 set "DATA=%ROOT%\.workbuddy"
 set "PY="
-for /f "delims=" %%P in ('dir /b /ad /o-n "%DATA%\binaries\python\versions" 2^>nul') do (
+for /f "delims=" %%P in ('dir /b /ad /o-d "%DATA%\binaries\python\versions" 2^>nul') do (
     if not defined PY if exist "%DATA%\binaries\python\versions\%%P\python.exe" set "PY=%DATA%\binaries\python\versions\%%P\python.exe"
 )
 

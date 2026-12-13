@@ -1,0 +1,53 @@
+name: lint
+
+# 本仓库的硬纪律（.cmd 必须 GBK+CRLF、版本目录必须按数值选、附属文件清单三处一致、
+# 公开仓库不能带私有信息）原先全靠人记，同类错误已经复发过三次。
+# 这个 workflow 把它们变成机器守的规矩。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: 仓库自检 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 编码 / 语法 / 清单 / 私有信息
+        run: python bin/lint-repo.py
+
+      # PowerShell 语法只在 Windows 上能查
+      - name: PowerShell 语法
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $n = 0; $bad = 0
+          Get-ChildItem -Path . -Recurse -Filter *.ps1 |
+            Where-Object { $_.FullName -notmatch '\\\.git\\' } |
+            ForEach-Object {
+              $n++
+              $e = $null; $t = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$t, [ref]$e)
+              if ($e.Count -gt 0) {
+                $bad++
+                Write-Host ("FAIL " + $_.FullName)
+                $e | Select-Object -First 3 | ForEach-Object {
+                  Write-Host ("  L" + $_.Extent.StartLineNumber + ": " + $_.Message)
+                }
+              }
+            }
+          Write-Host "ps1 total=$n bad=$bad"
+          if ($bad -gt 0) { exit 1 }

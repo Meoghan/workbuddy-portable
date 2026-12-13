@@ -86,6 +86,8 @@
 
   启动器\启动 WorkBuddy.cmd --repair
       强制走全量自愈，忽略闸门
+      注意：自愈完会继续启动主程序。只想自愈、不想把应用拉起来，用
+            启动器\启动 WorkBuddy.cmd --prepare --no-kill --repair
 
   启动器\启动 WorkBuddy.cmd --kill-all
       连主机版一起清（只在排查单实例锁冲突时用）
@@ -118,6 +120,23 @@ tools\换机自检.cmd
       · 两条目录联接是否指向本盘
       · 三个运行时 current 指针是否有效
 
+tools\解除本机关联.cmd
+    把便携版在这台机器上留下的两条目录联接清掉：
+      %LOCALAPPDATA%\CodeBuddyExtension
+      %USERPROFILE%\.workbuddy-key-fallback
+    只删联接、不删真实目录，删前会打印它指向哪个盘。
+    换机器共享同一台电脑、或要把盘交给别人之前跑一次。
+    加参数 check 只体检不删除：  解除本机关联.cmd check
+
+tools\重启后自检.cmd
+    还原卡机房重启后跑一次，确认登录态与联接都还在。
+
+tools\整理程序目录.cmd
+    把散在根目录的程序文件收进 程序\（启动器首次启动也会自动做一次）。
+
+tools\卸载后收尾.cmd
+    删掉目录之前跑，清掉本机的残留关联与缓存。
+
 tools\清理残留.cmd
     清 data\_trash 与临时目录。U 盘删小文件很慢（0.5-2 个/秒），
     慢是正常的，让它跑完。
@@ -146,6 +165,16 @@ bin\time-boot.py
     host_lock=1
         1 = 设备身份钉死在本盘（推荐）
         0 = 跟随主机 MachineGuid（换机即视为新设备）
+        这一项由启动器直接读取：设 0 时启动器不再注入
+        WORKBUDDY_DEVICE_ID / CLIENT_INFO_MACHINE_ID 两个环境变量。
+
+    temp_scope=portable
+        portable = TEMP 指向本盘 data\temp（默认，C 盘零残留）
+        local    = TEMP 指向 %LOCALAPPDATA%\Temp\wb-portable
+        什么时候改成 local：装连接器依赖（腾讯会议等）屡屡失败时。
+        依赖装不完的真实原因是 U 盘写太慢、前端 26 秒就放弃，
+        而临时目录正好也压在 U 盘上。改成本地盘会明显快很多，
+        代价是 C 盘会多出一个临时目录（重启还原后自动清空，无害）。
 
 改完下次启动生效。这个文件不入库，每块盘独立。
 
@@ -165,11 +194,17 @@ ID 会在服务端互相覆盖设备记录。
 所以「换电脑不用重新登录」成立。
 
 代价是：这块盘拿到手就等同于拿到了登录态。请自行评估介质丢失风险，
-重要账号建议开启二次验证。
+重要账号建议开启二次验证。如果这块盘会离开你身边，建议对它做整盘加密
+（BitLocker To Go / VeraCrypt 均可），解锁密码不要存在这块盘上。
 
-想解除本机关联（把盘让给别人用），双击：
+想把盘转给别人用，按顺序做三件事：
+   1. tools\解除本机关联.cmd   清掉本机留下的两条目录联接
+   2. 删 localdata\CodeBuddyExtension   清掉盘上的登录态密文
+   3. 删 .workbuddy\device-id 与 device-id.machine   让下次启动重新生成身份
+   注意：第 2、3 步不可逆，历史会话与登录态都会消失，做之前先备份 workspace\。
+
+只想清掉「本机留下的联接」而不动盘里的数据，就只跑第 1 步：
    tools\解除本机关联.cmd
-它会清掉 device-id 与授权文件，下次启动重新生成身份。
 
 
 八、故障速查

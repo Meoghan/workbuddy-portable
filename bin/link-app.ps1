@@ -138,6 +138,21 @@ try {
     $srcSize = [math]::Round((Get-ChildItem -LiteralPath $hit.Path -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum / 1MB, 0)
 } catch { }
 
+# ---------- 空间预检：写满盘会留下半残版本目录，比直接报错更难查 ----------
+if ($Mode -ne 'link') {
+    try {
+        $needMB = [math]::Round($srcSize * 1.15, 0) + 64
+        $drvName = $Root.Substring(0, 1)
+        $drv = Get-PSDrive -Name $drvName -ErrorAction Stop
+        if ($drv -and $drv.Free -gt 0 -and [math]::Round($drv.Free / 1MB, 0) -lt $needMB) {
+            SayAlways ('  [空间不足] ' + $drvName + ': 剩余 ' + [math]::Round($drv.Free / 1MB, 0) + ' MB，本次需要约 ' + $needMB + ' MB')
+            SayAlways '  请先清理空间，或改用 -Mode link（省空间，代价：升级会写回源目录）。'
+            SayAlways ''
+            return
+        }
+    } catch { }
+}
+
 if ($Mode -eq 'link') {
     # 联接 versions，launcher 与小文件复制过来（它们很小，且升级要写 installRoot）
     $dstVers = Join-Path $prog 'versions'
@@ -148,7 +163,9 @@ if ($Mode -eq 'link') {
     }
     & "$env:SystemRoot\System32\cmd.exe" /c mklink /J "$dstVers" "$($hit.Versions)" | Out-Null
     if ($LASTEXITCODE -ne 0) { SayAlways '  [失败] 建立联接失败（可能需要管理员或目标已存在）'; return }
-    foreach ($f in @('WorkBuddy.exe', 'Uninstall WorkBuddy.exe', 'WorkBuddyUpdateService.exe', 'RepairApp.exe', 'RepairApp.exe.config', 'activation.record')) {
+    # 这份清单必须与 verify-layout.py 的 PROG_FILES、启动器 :relocate 的清单三方一致。
+    # 曾经漏了 WorkBuddyShareTarget.msix，link 模式接完 verify-layout 必报 FAIL。
+    foreach ($f in @('WorkBuddy.exe', 'Uninstall WorkBuddy.exe', 'WorkBuddyUpdateService.exe', 'RepairApp.exe', 'RepairApp.exe.config', 'WorkBuddyShareTarget.msix', 'activation.record')) {
         $s = Join-Path $hit.Path $f
         if (Test-Path -LiteralPath $s) { Copy-Item -LiteralPath $s -Destination (Join-Path $prog $f) -Force }
     }
@@ -159,8 +176,8 @@ if ($Mode -eq 'link') {
 else {
     # copy：整目录 robocopy
     SayAlways ('  正在复制约 ' + $srcSize + ' MB（本地盘 30-90 秒，U 盘按 3.5 MB/s 约 6-7 分钟）...')
-    $args = @($hit.Path, $prog, '/E', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
-    $out = & "$env:SystemRoot\System32\robocopy.exe" @args 2>&1
+    $rcArgs = @($hit.Path, $prog, '/E', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
+    $out = & "$env:SystemRoot\System32\robocopy.exe" @rcArgs 2>&1
     $rc = $LASTEXITCODE
     if ($rc -ge 8) {
         SayAlways ('  [失败] robocopy 返回 ' + $rc)
@@ -173,6 +190,27 @@ else {
 $after = Test-AppDir $prog
 if ($after) {
     SayAlways ('  [校验] 版本 ' + $after.Version + ' 已可用')
+
+    if ($Mode -ne 'link') {
+        # 只查 exe 存在是不够的：robocopy 中途失败时 WorkBuddy-app.exe 往往已经拷到，
+        # 选版会选中这个不完整版本，表现为启动后白屏 / 立刻退出。
+        # 这里比对「文件数 + 总字节」，判据与 portable-local.ps1 的 Copy-Tree 一致。
+        try {
+            $srcFiles = @(Get-ChildItem -LiteralPath $hit.Path -Recurse -File -Force -ErrorAction SilentlyContinue)
+            $dstFiles = @(Get-ChildItem -LiteralPath $prog -Recurse -File -Force -ErrorAction SilentlyContinue |
+                          Where-Object { $_.Name -ne '.gitkeep' })
+            $srcSum = ($srcFiles | Measure-Object -Property Length -Sum).Sum
+            $dstSum = ($dstFiles | Measure-Object -Property Length -Sum).Sum
+            if ($srcFiles.Count -ne $dstFiles.Count -or $srcSum -ne $dstSum) {
+                SayAlways ('  [警告] 复制不完整：源 {0} 个文件 / {1} B，目标 {2} 个 / {3} B' -f $srcFiles.Count, $srcSum, $dstFiles.Count, $dstSum)
+                SayAlways '  多半是中途失败、盘满或被安全软件拦截。腾出空间后加 -Force 重跑本脚本。'
+                SayAlways ''
+                return
+            }
+            SayAlways ('  [完整] {0} 个文件、{1} MB 已核对' -f $dstFiles.Count, [math]::Round($dstSum / 1MB, 0))
+        } catch { }
+    }
+
     SayAlways ('  现在可以双击 WorkBuddy.lnk 或 启动器\启动 WorkBuddy.cmd')
 } else {
     SayAlways '  [警告] 复制完成但没校验到 WorkBuddy-app.exe，请检查源目录结构'
