@@ -21,6 +21,14 @@ import re
 import subprocess
 import sys
 
+# Windows 上 Python 的 stdout 默认是 cp1252（GitHub Actions 的 windows-latest 就是），
+# 打印中文会直接 UnicodeEncodeError 崩掉。统一改 UTF-8：重定向到日志时内容才是对的。
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..'))
 QUIET = '--quiet' in sys.argv
